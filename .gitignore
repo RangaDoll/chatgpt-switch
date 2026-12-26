@@ -1,0 +1,12 @@
+.DS_Store
+__pycache__/
+*.pyc
+*.plist
+*.log
+*.err
+.env*
+.codex/
+.chatgpt-switch/
+auth.json
+accounts.json
+other.json

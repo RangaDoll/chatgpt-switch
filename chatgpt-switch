@@ -1,0 +1,357 @@
+#!/usr/bin/python3
+"""在这台 Mac 的默认 ChatGPT 数据目录中切换账号。"""
+import argparse
+import base64
+import ctypes
+from datetime import datetime
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+import signal
+import tempfile
+from urllib.parse import parse_qs, urlsplit
+
+APP = Path("/Applications/ChatGPT.app")
+CLI = APP / "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+HOME = Path.home() / ".codex"
+
+
+def codex_env(home):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX_", "OPENAI_"))}
+    env["CODEX_HOME"] = str(home)
+    return env
+
+
+def account(home, login=False, refresh=False):
+    messages = [
+        {"id": 1, "method": "initialize", "params": {"clientInfo": {
+            "name": "chatgpt_switch", "title": "ChatGPT Switch", "version": "1"}}},
+        {"method": "initialized"},
+        {"id": 2, "method": "account/read", "params": {"refreshToken": refresh}},
+    ]
+    if login:
+        messages[2] = {"id": 3, "method": "account/login/start", "params": {
+            "type": "chatgpt", "appBrand": "chatgpt", "codexStreamlinedLogin": False}}
+    proc = subprocess.Popen([CLI, "app-server", "--stdio"], cwd=Path.home(),
+                            env=codex_env(home), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True)
+    signal.alarm(90 if refresh else 30)
+    try:
+        for msg in messages:
+            print(json.dumps(msg), file=proc.stdin, flush=True)
+            if "id" not in msg:
+                continue
+            for line in proc.stdout:
+                response = json.loads(line)
+                if response.get("id") == msg["id"]:
+                    if "error" in response:
+                        raise RuntimeError("Codex 查询账号失败。")
+                    break
+            else:
+                raise RuntimeError("Codex 查询账号时意外退出。")
+            if msg["id"] == 1 and Path(response["result"]["codexHome"]).resolve() != home.resolve():
+                raise RuntimeError("Codex 使用的凭据目录与预期不一致，已停止。")
+            if msg["id"] == 3:
+                result = response["result"]
+                url = result["authUrl"]
+                parts = urlsplit(url)
+                if (parts.scheme, parts.netloc) != ("https", "auth.openai.com"):
+                    raise RuntimeError("登录链接不是 OpenAI 官方地址，已停止。")
+                if "prompt" not in parse_qs(parts.query):
+                    url = parts._replace(query=parts.query + "&prompt=select_account").geturl()
+                print("请在已打开的 Chrome「用户1」普通窗口中打开新链接，核对授权邮箱。")
+                print("若未列出目标邮箱，请选「使用其他账号」。无需退出当前桌面账号。")
+                print("如需验证码，请在官方页面用 Gmail 和手机 2FAS 完成验证。请勿分享链接。")
+                print(url, flush=True)
+                signal.alarm(300)
+                for line in proc.stdout:
+                    event = json.loads(line)
+                    params = event.get("params", {})
+                    if (event.get("method") == "account/login/completed"
+                            and params.get("loginId") == result["loginId"]):
+                        if not params["success"]:
+                            raise RuntimeError("登录未完成，原账号保持不变。")
+                        return
+                else:
+                    raise RuntimeError("未收到登录完成通知。")
+        info = response["result"]["account"]
+        if info is None:
+            return None
+        if info.get("type") != "chatgpt" or not info.get("email"):
+            raise RuntimeError("请使用 ChatGPT 账号登录，当前登录方式不支持切换。")
+        return info["email"].strip().casefold()
+    finally:
+        signal.alarm(0)
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        proc.stdin.close()
+        proc.stdout.close()
+
+
+def daemon(action):
+    if action == "version" and not (HOME / "app-server-control/app-server-control.sock").exists():
+        return "stopped"
+    result = subprocess.run([CLI, "app-server", "daemon", action], env=codex_env(HOME),
+                            check=True, timeout=60, text=True, capture_output=True)
+    if action == "version":
+        return json.loads(result.stdout)["status"]
+
+
+def running():
+    lines = subprocess.check_output(["/bin/ps", "-ax", "-o", "command="], text=True)
+    exe = str(APP / "Contents/MacOS/ChatGPT")
+    return any(line.split(" ", 1)[0] == exe for line in lines.splitlines())
+
+
+def stop_app():
+    if not running():
+        return
+    subprocess.run(["/usr/bin/osascript", "-e", 'tell application id "com.openai.codex" to quit'],
+                   check=True, timeout=30)
+    for _ in range(100):
+        if not running():
+            return
+        time.sleep(.2)
+    raise RuntimeError("ChatGPT 尚未正常退出。已停止切换，不会强制退出。")
+
+
+def start_app():
+    subprocess.run(["/usr/bin/open", str(APP)], check=True, timeout=15)
+    for _ in range(75):
+        if running():
+            return
+        time.sleep(.2)
+    raise RuntimeError("ChatGPT 未能启动，请检查应用状态。")
+
+
+def check_auth(path):
+    info = path.lstat()
+    if (not path.is_file() or path.is_symlink() or info.st_uid != os.getuid()
+            or info.st_mode & 0o077 or info.st_nlink != 1):
+        raise RuntimeError(f"凭据不是当前用户独占的普通文件，已停止。{path}")
+
+
+def auth_times(path):
+    check_auth(path)
+    # 只用 exp 决定何时续签，账号身份由 Codex 核对。
+    try:
+        data = json.loads(path.read_bytes())
+        _, payload, _ = data["tokens"]["access_token"].split(".")
+        expiry = json.loads(base64.urlsafe_b64decode(payload + "==="))["exp"]
+        last = data.get("last_refresh")
+        refreshed = datetime.fromisoformat(last.replace("Z", "+00:00")).timestamp() if last else 0
+        return int(expiry), refreshed
+    except (KeyError, TypeError, AttributeError, ValueError, OverflowError):
+        raise RuntimeError("无法读取备用账号的有效期，请检查登录状态。") from None
+
+
+def check_backup(store, target, before_switch=False):
+    other = store / "other.json"
+    expiry, last = auth_times(other)
+    now = time.time()
+    due = expiry - now <= 48 * 3600 or now - last >= 5 * 86400
+    if not due and not before_switch:
+        print("备用凭据暂不需要续签。")
+        return
+
+    # 在隔离目录运行官方 CLI，正常使用中的 auth.json 不参与刷新。
+    with tempfile.TemporaryDirectory(dir=store) as tmp:
+        stage = Path(tmp)
+        (stage / "config.toml").write_text('cli_auth_credentials_store = "file"\n')
+        auth = stage / "auth.json"
+        shutil.copyfile(other, auth)
+        auth.chmod(0o600)
+        if account(stage) != target:
+            raise RuntimeError("备用账号与目标邮箱不符，请运行 chatgpt-switch setup。")
+        # CLI 启动时可能已自动续签，避免再次轮换同一份凭据。
+        new_expiry, new_last = auth_times(auth)
+        if new_last <= last:
+            if not due:
+                return
+            if account(stage, refresh=True) != target:
+                raise RuntimeError("续签未返回目标账号，已停止。")
+            new_expiry, new_last = auth_times(auth)
+        if new_last <= last or new_expiry <= time.time():
+            raise RuntimeError("未确认 Codex 已续签，请检查网络或重新授权备用账号。")
+        os.replace(auth, other)
+        print("备用账号已续签。")
+
+
+def notify_failure():
+    subprocess.run(["/usr/bin/osascript", "-e",
+                    'display notification "备用账号检查或续签失败。请运行 chatgpt-switch renew 查看详情。" '
+                    'with title "ChatGPT 账号切换"'], timeout=10, check=False)
+
+
+def exchange(a, b):
+    # macOS RENAME_SWAP 只交换两个文件名，不读取或复制凭据。
+    check_auth(a)
+    check_auth(b)
+    libc = ctypes.CDLL(None, use_errno=True)
+    with (HOME / "auth.json.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if libc.renamex_np(os.fsencode(a), os.fsencode(b), 0x2) != 0:
+            raise OSError(ctypes.get_errno(), "系统未能交换登录凭据")
+
+
+def setup(store, current):
+    if not current:
+        raise RuntimeError("请先在 ChatGPT 桌面端登录账号 1。")
+    check_auth(HOME / "auth.json")
+    mapping = store / "accounts.json"
+    accounts = json.loads(mapping.read_text()) if mapping.exists() else None
+    if accounts is not None:
+        if current not in accounts:
+            raise RuntimeError("当前邮箱不在已配置的两个账号中。")
+        expected = accounts[1 - accounts.index(current)]
+        print(f"当前账号 {accounts.index(current)+1} 为 {current}。待授权账号 {accounts.index(expected)+1} 为 {expected}。")
+        if (store / "other.json").exists():
+            print("重新授权将替换备用账号的旧凭据。日常切换请用 1 或 2。")
+    else:
+        print(f"当前账号 1 为 {current}。本地切换是非官方方案。")
+    print("启用后将保留两份登录凭据，备用凭据明文保存在仅本用户可读的文件中。")
+    print("请在个人电脑上使用，勿同步或分享 ~/.codex 下的凭据。")
+    target = input("同意保存请填写备用账号的邮箱，直接回车取消 > ").strip().casefold()
+    if not target:
+        return
+    if accounts is not None and target != expected:
+        raise RuntimeError(f"当前账号为 {current}，请填写待授权邮箱 {expected}。")
+    if target == current or "@" not in target:
+        raise RuntimeError("需填写另一个账号的邮箱。")
+    print(f"本次只保存 {target} 的授权。")
+    # 临时目录仅用于登录回调，防止选错账号覆盖现有会话。
+    with tempfile.TemporaryDirectory(dir=store) as tmp:
+        stage = Path(tmp)
+        (stage / "config.toml").write_text('cli_auth_credentials_store = "file"\n')
+        account(stage, login=True)
+        if not (stage / "auth.json").is_file():
+            raise RuntimeError("已收到回调，但 Codex 未写入临时登录凭据，未保存。")
+        check_auth(stage / "auth.json")
+        # 从新进程读取已经落盘的账号，避免回调进程的缓存影响结果。
+        actual = account(stage)
+        if not actual:
+            raise RuntimeError("已收到回调，但 Codex 未读到登录账号，未保存。")
+        if actual != target:
+            raise RuntimeError(f"实际授权邮箱为 {actual}，目标为 {target}，未保存。"
+                               "请重新运行 chatgpt-switch setup，在新授权页选择目标邮箱。")
+        if account(HOME) != current:
+            raise RuntimeError("登录期间当前账号发生变化，请重新确认。")
+        if accounts is None:
+            accounts = [current, target]
+            mapping.write_text(json.dumps(accounts))
+        os.replace(stage / "auth.json", store / "other.json")
+    print(f"已就绪。运行 chatgpt-switch {accounts.index(target) + 1} 切换到 {target}。")
+
+
+def switch(store, current, target):
+    active, other = HOME / "auth.json", store / "other.json"
+    check_auth(active)
+    try:
+        check_backup(store, target, before_switch=True)
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
+        notify_failure()
+        raise
+    print("即将正常退出 ChatGPT 并重载 Codex 服务，正在执行的任务可能中断。", flush=True)
+    was_running = daemon("version") == "running"
+    stop_app()
+    try:
+        if was_running:
+            daemon("stop")
+        if running() or daemon("version") == "running":
+            raise RuntimeError("ChatGPT 或后台服务仍在运行，未交换凭据。")
+        if account(HOME) != current:
+            raise RuntimeError("当前账号已改变，未交换凭据。")
+        exchange(active, other)
+        try:
+            if account(HOME) != target:
+                raise RuntimeError("目标账号不符。")
+        except BaseException:
+            exchange(active, other)
+            print("未通过账号检查，已换回原凭据。", file=sys.stderr)
+            raise
+    finally:
+        try:
+            if was_running and daemon("version") != "running":
+                daemon("start")
+        finally:
+            start_app()
+    if account(HOME) != target:
+        raise RuntimeError("重启后账号与目标不符，请在桌面端核对。")
+    print(f"Codex 当前邮箱为 {target}。请在 ChatGPT 头像菜单核对桌面端账号。")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", nargs="?", default="status", choices=["status", "setup", "renew", "1", "2"],
+                        help="status 查看账号，setup 配置，renew 按需续签备用账号，1 或 2 切换账号")
+    action = parser.parse_args().action
+    os.umask(0o077)
+    store = HOME / ".chatgpt-switch"
+    if action == "status":
+        current = account(HOME)
+        print("当前 Codex 账号", current or "未登录")
+        if (store / "accounts.json").is_file():
+            for idx, email in enumerate(json.loads((store / "accounts.json").read_text()), 1):
+                label = "（当前）" if current == email else ("（待授权）" if not (store / "other.json").is_file() else "")
+                print(f"账号 {idx}  {email}", label)
+        if not (store / "other.json").is_file():
+            print("尚未设置备用账号。运行 chatgpt-switch setup 进行配置。")
+        return
+    if action == "renew" and not (store / "other.json").exists():
+        print("尚未配置备用账号，跳过续签。")
+        return
+    if action != "renew" and (os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID")):
+        raise RuntimeError("请从独立的 macOS 终端运行，以免中断当前 Codex 任务。")
+    store.mkdir(mode=0o700, exist_ok=True)
+    if store.is_symlink() or store.stat().st_uid != os.getuid() or store.stat().st_mode & 0o077:
+        raise RuntimeError("备用凭据目录权限异常，已停止。")
+    with (store / "switch.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if action == "renew":
+                print("账号操作进行中，跳过本次检查。")
+                return
+            raise RuntimeError("正在执行账号操作，请稍后再试。") from None
+        current = account(HOME)
+        if action == "setup":
+            return setup(store, current)
+        if not (store / "other.json").is_file():
+            raise RuntimeError("请先运行 chatgpt-switch setup。")
+        accounts = json.loads((store / "accounts.json").read_text())
+        if current not in accounts:
+            raise RuntimeError("当前邮箱不在已配置的两个账号中，请先核对桌面端登录状态。")
+        if action == "renew":
+            return check_backup(store, accounts[1 - accounts.index(current)])
+        target = accounts[int(action) - 1]
+        if current == target:
+            print(f"已是账号 {action}，无需切换。")
+            start_app()
+        else:
+            switch(store, current, target)
+
+
+def timeout_handler(*_):
+    raise TimeoutError("等待 Codex 或登录超时。")
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGALRM, timeout_handler)
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit("操作已取消。")
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, EOFError) as exc:
+        if sys.argv[1:] == ["renew"]:
+            notify_failure()
+        sys.exit(f"操作未完成。{exc}")
