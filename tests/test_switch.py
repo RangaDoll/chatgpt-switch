@@ -43,7 +43,14 @@ class SwitchTest(unittest.TestCase):
         self.notify = Mock()
         self.stop = Mock()
         self.refresh = Mock()
-        self.mock = patch.multiple(s, HOME=self.home, account=self.account, running=lambda: False,
+        self.library = self.home / "Library"
+        self.agents = self.library / "LaunchAgents"
+        self.agent = self.agents / "local.chatgpt-switch-renew.plist"
+        launch = patch.object(s.subprocess, "run", return_value=Mock(returncode=0))
+        self.launch = launch.start()
+        self.addCleanup(launch.stop)
+        self.mock = patch.multiple(s, HOME=self.home, LIBRARY=self.library,
+                                   account=self.account, running=lambda: False,
                                    stop_app=self.stop, start_app=lambda: None, daemon=self.daemon,
                                    notify_failure=self.notify)
         self.mock.start()
@@ -85,6 +92,58 @@ class SwitchTest(unittest.TestCase):
         self.login_email = email
         with patch("builtins.input", return_value=email.upper()):
             self.command("setup")
+
+    def test_setup_registers_once(self):
+        domain = f"gui/{s.os.getuid()}"
+        self.launch.side_effect = [Mock(returncode=113), Mock(returncode=0), Mock(returncode=0)]
+        self.add(self.second)
+        job = s.plistlib.loads(self.agent.read_bytes())
+        self.assertEqual(job["ProgramArguments"],
+                         ["/usr/bin/python3", "-B", str(Path(s.__file__).resolve()), "renew"])
+        self.assertTrue(job["RunAtLoad"])
+        self.assertEqual(job["StartCalendarInterval"],
+                         [{"Hour": 9, "Minute": 0}, {"Hour": 21, "Minute": 0}])
+        self.assertTrue(Path(job["StandardErrorPath"]).parent.is_dir())
+        self.launch.assert_called_with(["/bin/launchctl", "bootstrap", domain, str(self.agent)], check=True)
+        self.add("third@example.com")
+        self.launch.assert_called_with(["/bin/launchctl", "print", f'{domain}/{job["Label"]}'],
+                                       capture_output=True)
+        self.assertEqual(self.launch.call_count, 3)
+        self.assertEqual(list(self.agents.iterdir()), [self.agent])
+
+    def test_setup_preserves_legacy_agent(self):
+        self.agents.mkdir(parents=True)
+        label = "user.chatgpt-switch-renew"
+        path = self.agents / f"{label}.plist"
+        original = s.plistlib.dumps({"Label": label, "StartCalendarInterval": {"Hour": 8},
+                                   "ProgramArguments": ["/usr/bin/python3", "-B", s.__file__, "renew"]})
+        path.write_bytes(original)
+        self.add(self.second)
+        self.launch.assert_called_once_with(["/bin/launchctl", "print", f"gui/{s.os.getuid()}/{label}"],
+                                            capture_output=True)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertFalse(self.agent.exists())
+
+    def test_registration_failure_can_retry_without_login(self):
+        self.launch.side_effect = [Mock(returncode=113), s.subprocess.CalledProcessError(5, "bootstrap"),
+                                   Mock(returncode=113), Mock(returncode=0)]
+        with self.assertRaisesRegex(RuntimeError, "账号已保存.*enable-renew"):
+            self.add(self.second)
+        self.assertEqual(self.other.read_text(), fixture(self.second))
+        with patch.object(s, "account", side_effect=AssertionError):
+            self.command("enable-renew")
+        self.assertEqual(self.launch.call_count, 4)
+        self.assertEqual(self.launch.call_args[0][0][1], "bootstrap")
+
+    def test_no_registration_without_authorization(self):
+        with patch("builtins.input", return_value=""):
+            self.command("setup")
+        with patch("builtins.input", return_value="wrong@example.com"), self.assertRaises(RuntimeError):
+            self.command("setup")
+        with self.assertRaises(RuntimeError):
+            self.command("enable-renew")
+        self.launch.assert_not_called()
+        self.assertFalse(self.agents.exists())
 
     def test_background_handoff_from_codex(self):
         self.add(self.second)

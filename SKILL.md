@@ -16,10 +16,10 @@ description: 在 macOS 上查看、添加或切换 ChatGPT（Codex）桌面客�
 
 ## 添加与重新授权
 
-请用户在独立的 macOS 终端中运行本技能目录下的 `scripts/chatgpt-switch setup`，提供可复制的绝对路径命令。新邮箱追加编号，已有备用邮箱保留编号。由用户在官方页面完成验证。不要在会话中收集授权链接、验证码、令牌或凭据文件。授权后用 `status` 核对，添加账号不会自动切换。
+请用户在独立的 macOS 终端中运行本技能目录下的 `scripts/chatgpt-switch setup`，提供可复制的绝对路径命令。新邮箱追加编号，已有备用邮箱保留编号。由用户在官方页面完成验证。不要在会话中收集授权链接、验证码、令牌或凭据文件。授权成功后脚本会自动启用定时续签，已有任务会沿用。用 `status` 核对账号，添加账号不会自动切换。
 
 ## 续签
 
 用户要求立即续签时，运行 `./scripts/chatgpt-switch renew`。脚本逐个检查备用账号，只在需要时调用内置 CLI 刷新，跳过当前账号，不重启客户端。报告失败的编号，凭据失效时重新授权对应邮箱。
 
-用户要求启用定时续签时，先检查已有的 `chatgpt-switch-renew` 用户 LaunchAgent，避免重复安装。没有时按 [安装说明](README.md#自动续签) 使用 `assets/renew.plist.in`。定时任务仅执行 `renew`。
+已有账号需要启用或重试定时续签时，运行 `./scripts/chatgpt-switch enable-renew`，脚本会复用现有 LaunchAgent。新任务在登录时和每天 09:00、21:00 执行 `renew`。注册失败时保留已保存的账号，按错误信息排查，无需重复授权。
