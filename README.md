@@ -9,22 +9,23 @@
 
 ## 第一次使用
 
-### 1. 安装脚本
+### 1. 用 npm 安装
 
-适用于 macOS。请先在 `/Applications/ChatGPT.app` 登录第一个账号。脚本使用客户端内置的 Codex CLI、`/usr/bin/python3` 和默认的 `~/.codex` 文件登录方式。
+先在 Mac 上的 `/Applications/ChatGPT.app` 登录第一个账号。请确认已安装 Git、Node.js 和 npm，并且 `/usr/bin/python3` 可用。脚本使用客户端内置的 Codex CLI 和默认的 `~/.codex` 文件登录方式。
 
-在 Mac 的「终端」中运行以下命令。已下载源码的用户可以直接进入仓库目录，从 `mkdir` 开始执行。
+> [!TIP]
+> 使用 nvm 或已手动安装旧版的用户，请先看[固定安装路径与旧版迁移](#固定安装路径与旧版迁移)。如果不使用 npm，也可以[只安装 Python 脚本](#只安装-python-脚本)。
+
+在独立的 macOS 终端里运行以下命令。npm 会直接从 GitHub 获取脚本和可选的 Skill，无需手动克隆仓库。
 
 ```sh
-git clone https://github.com/RangaDoll/chatgpt-switch.git
-cd chatgpt-switch
-mkdir -p "$HOME/.local/bin"
-install -m 700 scripts/chatgpt-switch "$HOME/.local/bin/chatgpt-switch"
-export PATH="$HOME/.local/bin:$PATH"
+npm install -g github:RangaDoll/chatgpt-switch
 chatgpt-switch status
 ```
 
-确认输出的当前邮箱正确。首次使用时看到「尚未设置备用账号」是正常的。如果新开终端后找不到命令，将上面的 `export PATH` 一行加入 `~/.zshrc`。
+如果已经下载源码，可在仓库根目录用 `npm install -g --install-links .` 代替上面的 GitHub 安装命令。
+
+确认显示的是当前登录邮箱。首次使用时看到「尚未设置备用账号」是正常的。安装本身不会添加账号、注册定时任务或启用 Skill。
 
 ### 2. 添加第二个账号
 
@@ -87,7 +88,67 @@ chatgpt-switch 2
 
 ## 用对话切换账号
 
-命令行脚本可独立使用。需要在 Codex 中通过对话切换时，在仓库根目录安装 [Skill](SKILL.md)。
+命令行可独立使用。想通过 Codex 对话操作时，执行以下命令，将 npm 包中附带的 [Skill](SKILL.md) 链接到 Codex。请使用安装时的 npm 环境。
+
+```sh
+skill="$HOME/.codex/skills/chatgpt-switch"
+mkdir -p "$HOME/.codex/skills"
+if [ ! -e "$skill" ] && [ ! -L "$skill" ]; then
+  ln -s "$(npm root -g)/chatgpt-switch" "$skill"
+fi
+```
+
+如果已有同名 Skill 目录，请保留原目录，无需重复创建链接。安装后可以说「查看所有 ChatGPT 账号」「切换到账号 3」或「30 秒后切换到账号 2」。Skill 将切换交给 macOS 独立执行。首次授权仍需在独立终端和浏览器中完成。
+
+## 更新与卸载
+
+**更新**时重新运行 GitHub 安装命令，再检查账号和续签状态。请使用与首次安装相同的 npm 全局目录，避免定时任务和 Skill 指向旧版本。
+
+```sh
+npm install -g github:RangaDoll/chatgpt-switch
+chatgpt-switch status
+```
+
+**卸载**前先关闭已开启的定时续签。若从未开启，可跳过第一行。如果用上面的命令安装了 Skill，一并移除指向该 npm 包的链接。以下操作保留本机账号、授权凭据和原有的独立 Skill 目录。
+
+```sh
+chatgpt-switch disable-renew
+skill="$HOME/.codex/skills/chatgpt-switch"
+if [ -L "$skill" ] && [ "$(readlink "$skill")" = "$(npm root -g)/chatgpt-switch" ]; then
+  unlink "$skill"
+fi
+npm uninstall -g chatgpt-switch
+```
+
+重新安装后，如需恢复定时续签，运行 `chatgpt-switch enable-renew`。
+
+## 其他安装方式
+
+### 固定安装路径与旧版迁移
+
+如果此前手动安装过独立脚本，请先用 `ls -l "$HOME/.local/bin/chatgpt-switch"` 确认它是旧脚本。安装前将旧脚本移到其他位置备份，避免与 npm 创建的同名命令冲突。
+
+从独立脚本迁移时，请把 npm 安装目录固定为 `~/.local`，让原有 Skill 和续签任务继续使用同一入口。使用 nvm 时也推荐这样安装，避免切换 Node.js 版本影响命令路径。在当前终端中先设置以下两个环境变量，随后按上文安装。更新、安装 Skill 或卸载时使用相同设置。仅在当前终端设置 `npm_config_prefix`，避免改变其他项目的安装目录。
+
+```sh
+export npm_config_prefix="$HOME/.local"
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+安装后用 `command -v chatgpt-switch` 确认入口为 `$HOME/.local/bin/chatgpt-switch`。如果新终端找不到命令，只需把上面的 `export PATH` 一行加入 `~/.zshrc`。原有账号和编号保留，旧版双账号凭据会在首次配置、续签或切换时自动迁移。
+
+### 只安装 Python 脚本
+
+如果不使用 npm，可下载源码，在仓库根目录运行以下命令。两种安装方式任选其一。新开终端找不到命令时，将 `export PATH` 那一行加入 `~/.zshrc`。
+
+```sh
+mkdir -p "$HOME/.local/bin"
+install -m 700 scripts/chatgpt-switch "$HOME/.local/bin/chatgpt-switch"
+export PATH="$HOME/.local/bin:$PATH"
+chatgpt-switch status
+```
+
+如需配合 Skill 使用，在仓库根目录运行以下命令。
 
 ```sh
 skill="$HOME/.codex/skills/chatgpt-switch"
@@ -96,11 +157,9 @@ cp -R SKILL.md agents "$skill/"
 ln -sfn "$HOME/.local/bin/chatgpt-switch" "$skill/scripts/chatgpt-switch"
 ```
 
-在 Codex 中可以直接说「查看所有 ChatGPT 账号」「切换到账号 3」或「30 秒后切换到账号 2」。Skill 将切换交给 macOS 独立执行。首次授权仍需在独立终端和浏览器中完成。
+## 常见问题
 
-## 更新与排查
-
-- **更新版本时**，在用 Git 克隆的仓库中运行 `git pull --ff-only`，再执行安装步骤中的 `install` 命令。已安装 Skill 的用户可重新执行上面的 Skill 安装命令。旧版双账号配置会保留编号，首次添加、续签或切换时自动迁移备用凭据。
+- **npm 安装后找不到命令时**，用 `npm prefix -g` 查看全局目录，确认该目录下的 `bin` 已加入 `PATH`。如果安装过多个版本，用 `type -a chatgpt-switch` 检查当前命令的来源。
 - **显示待授权或邮箱不符时**，重新运行 `chatgpt-switch setup`，输入对应的备用邮箱，使用新链接选择同一个邮箱。
 - **账号已保存但定时任务未加载时**，运行 `chatgpt-switch enable-renew`，再用 `chatgpt-switch status` 检查，无需重新授权。
 - **后台切换没有完成时**，先用 `chatgpt-switch status` 查看本机保存的当前账号，再检查 `~/.codex/.chatgpt-switch/switch.err`，避免重复切换。
@@ -109,4 +168,4 @@ ln -sfn "$HOME/.local/bin/chatgpt-switch" "$skill/scripts/chatgpt-switch"
 
 这是非官方工具。当前账号凭据保存在 `~/.codex/auth.json`，备用凭据保存在 `~/.codex/.chatgpt-switch/account-N.json`。凭据为明文文件，仅当前用户可读写。请勿上传、同步或分享凭据及授权链接。
 
-安装后请保留 `~/.local/bin/chatgpt-switch`，Skill 和定时任务都会调用它。开发者可在仓库根目录运行 `/usr/bin/python3 -B tests/test_switch.py`，使用模拟账号测试。
+开发者可在仓库根目录运行 `npm test` 或 `/usr/bin/python3 -B tests/test_switch.py`，使用模拟账号测试。

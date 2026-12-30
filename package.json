@@ -1,0 +1,22 @@
+{
+  "name": "chatgpt-switch",
+  "version": "1.0.0",
+  "private": true,
+  "description": "在 macOS 上切换 ChatGPT（Codex）客户端账号，通过官方 Codex CLI 按需续签备用账号。",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RangaDoll/chatgpt-switch.git"
+  },
+  "os": ["darwin"],
+  "bin": {
+    "chatgpt-switch": "scripts/chatgpt-switch"
+  },
+  "files": [
+    "scripts/chatgpt-switch",
+    "SKILL.md",
+    "agents/openai.yaml"
+  ],
+  "scripts": {
+    "test": "/usr/bin/python3 -B tests/test_switch.py"
+  }
+}
