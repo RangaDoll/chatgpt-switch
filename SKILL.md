@@ -7,6 +7,22 @@ description: 在 macOS 上查看、添加或切换 ChatGPT（Codex）桌面客�
 
 使用本文件所在目录下的 `scripts/chatgpt-switch`。命令中的相对路径从该目录解析。脚本使用默认的 `~/.codex` 文件登录，所有账号共享本机项目、配置和历史。
 
+## 首次安装
+
+用户要求通过 npm 安装并配置 Skill 时，在 Mac 上执行以下命令。已有同名 Skill 时先核对路径，保留现有配置。
+
+```sh
+npm install -g github:RangaDoll/chatgpt-switch
+skill="$HOME/.codex/skills/chatgpt-switch"
+mkdir -p "$HOME/.codex/skills"
+if [ ! -e "$skill" ] && [ ! -L "$skill" ]; then
+  ln -s "$(npm root -g)/chatgpt-switch" "$skill"
+fi
+test -f "$skill/SKILL.md" && "$skill/scripts/chatgpt-switch" --help
+```
+
+确认命令可用后，按下方「添加与重新授权」引导用户完成首次授权。
+
 ## 查看与切换
 
 1. 运行 `./scripts/chatgpt-switch status`，按编号或用户指定的邮箱识别目标。仅查询时到此为止。只展示必要的邮箱信息。
