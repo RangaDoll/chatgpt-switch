@@ -26,54 +26,22 @@ chatgpt-switch setup
 
 默认在登录 Mac 时和每天 **09:00、21:00** 检查备用账号，按需调用官方 Codex CLI 续签。关闭后再添加账号仍保持关闭。`--no-renew` 不会停用已有任务。
 
-这是非官方工具。所有账号共享本机项目、历史、配置和插件。凭据以明文保存在 `~/.codex/auth.json` 和 `~/.codex/.chatgpt-switch/`，请勿分享或同步。
+所有账号共享本机项目、历史、配置和插件。凭据以明文保存在 `~/.codex/auth.json` 和 `~/.codex/.chatgpt-switch/`，请勿分享或同步。
 
-<details>
-<summary>启用 Codex Skill，用对话切换账号</summary>
+## 在 Agent 中使用
+
+完成上面的安装和授权后，在终端运行一次，启用 Codex Skill。
 
 ```sh
-skill="$HOME/.codex/skills/chatgpt-switch"
 mkdir -p "$HOME/.codex/skills"
-if [ ! -e "$skill" ] && [ ! -L "$skill" ]; then
-  ln -s "$(npm root -g)/chatgpt-switch" "$skill"
-fi
-```
-
-在 Codex 中说「切换到账号 2」。Skill 会通过 `--background` 交给 macOS 执行，客户端退出后切换仍会继续。
-
-</details>
-
-<details>
-<summary>更新、卸载与旧版迁移</summary>
-
-更新时重新执行 npm 安装命令。使用 nvm 或从手动安装迁移时，建议先在当前终端设置 `export npm_config_prefix="$HOME/.local"`，并确保 `~/.local/bin` 在 PATH 中。仅从手动安装迁移时需先备份并移走同名旧脚本。安装、更新、链接 Skill 和卸载时使用相同的 npm 目录。
-
-以下命令关闭定时续签、移除指向此 npm 包的 Skill 链接并卸载命令，保留本机凭据。
-
-```sh
-chatgpt-switch disable-renew
 skill="$HOME/.codex/skills/chatgpt-switch"
-if [ -L "$skill" ] && [ "$(readlink "$skill")" = "$(npm root -g)/chatgpt-switch" ]; then
-  unlink "$skill"
-fi
-npm uninstall -g chatgpt-switch
+[ -e "$skill" ] || ln -s "$(npm root -g)/chatgpt-switch" "$skill"
 ```
 
-</details>
+在 Codex 对话中输入以下任意一句。
 
-<details>
-<summary>手动安装与常见问题</summary>
+- `$chatgpt-switch 查看账号编号和续签状态`
+- `$chatgpt-switch 切换到账号 2`
+- `$chatgpt-switch 30 秒后切换到账号 1`
 
-在仓库根目录执行以下命令，再运行 `chatgpt-switch setup`。
-
-```sh
-mkdir -p "$HOME/.local/bin"
-install -m 700 scripts/chatgpt-switch "$HOME/.local/bin/chatgpt-switch"
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-- 找不到命令时，检查安装目录是否在 PATH 中。
-- 备用账号授权失效时，重新运行 `setup` 并输入原邮箱，编号不变。
-- 后台切换失败时，先查 `status`，再看 `~/.codex/.chatgpt-switch/switch.err`。
-
-</details>
+其他能执行本机命令的 Agent 可直接调用 `chatgpt-switch --background 2`。macOS 会在客户端退出后继续完成切换，当前 Agent 任务仍可能中断。
