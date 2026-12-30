@@ -20,7 +20,9 @@ DAY = 86400
 
 def fixture(email, remaining=10 * DAY, age=0):
     payload = base64.urlsafe_b64encode(json.dumps({"exp": NOW + remaining}).encode()).decode().rstrip("=")
-    return json.dumps({"email": email, "tokens": {"access_token": f"test.{payload}.test"},
+    identity = base64.urlsafe_b64encode(json.dumps({"email": email}).encode()).decode().rstrip("=")
+    return json.dumps({"email": email, "auth_mode": "chatgpt",
+                       "tokens": {"access_token": f"test.{payload}.test", "id_token": f"test.{identity}.test"},
                        "last_refresh": datetime.fromtimestamp(NOW - age, timezone.utc).isoformat()})
 
 
@@ -81,8 +83,8 @@ class SwitchTest(unittest.TestCase):
             accounts = json.loads(self.mapping.read_text()) if self.mapping.exists() else []
             s.setup(self.store, self.first, accounts)
 
-    def command(self, action):
-        with patch("sys.argv", ["chatgpt-switch", action]), patch.dict(s.os.environ, {}, clear=True):
+    def command(self, *args):
+        with patch("sys.argv", ["chatgpt-switch", *args]), patch.dict(s.os.environ, {}, clear=True):
             s.main()
 
     def renew(self):
@@ -99,7 +101,7 @@ class SwitchTest(unittest.TestCase):
         self.add(self.second)
         job = s.plistlib.loads(self.agent.read_bytes())
         self.assertEqual(job["ProgramArguments"],
-                         ["/usr/bin/python3", "-B", str(Path(s.__file__).resolve()), "renew"])
+                         [str(Path(s.__file__).resolve()), "renew"])
         self.assertTrue(job["RunAtLoad"])
         self.assertEqual(job["StartCalendarInterval"],
                          [{"Hour": 9, "Minute": 0}, {"Hour": 21, "Minute": 0}])
@@ -144,6 +146,97 @@ class SwitchTest(unittest.TestCase):
             self.command("enable-renew")
         self.launch.assert_not_called()
         self.assertFalse(self.agents.exists())
+
+    def test_opt_out_at_first_setup(self):
+        with patch("builtins.input", return_value=self.second):
+            self.command("setup", "--no-renew")
+        self.add("third@example.com")
+        self.assertFalse(self.agent.exists())
+        self.launch.assert_not_called()
+        with patch("builtins.print") as output:
+            self.command("status")
+        output.assert_any_call("定时续签：已关闭")
+        self.launch.side_effect = [Mock(returncode=113), Mock(returncode=0)]
+        self.command("enable-renew")
+        self.assertTrue(self.agent.is_file())
+        self.assertFalse((self.store / "renew-disabled").exists())
+
+    def test_no_renew_leaves_active_job_alone(self):
+        self.add(self.second)
+        original = self.agent.read_bytes()
+        self.launch.reset_mock()
+        self.login_email = "third@example.com"
+        with patch("builtins.input", return_value=self.login_email):
+            self.command("setup", "--no-renew")
+        self.launch.assert_not_called()
+        self.assertEqual(self.agent.read_bytes(), original)
+        self.assertFalse((self.store / "renew-disabled").exists())
+
+    def test_cancel_and_invalid_flag_keep_default(self):
+        with patch("builtins.input", return_value=""):
+            self.command("setup", "--no-renew")
+        with patch("sys.stderr"), self.assertRaises(SystemExit):
+            self.command("renew", "--no-renew")
+        self.add(self.second)
+        self.assertTrue(self.agent.is_file())
+
+    def test_disable_persists_and_enable_restores_schedule(self):
+        self.add(self.second)
+        job = s.plistlib.loads(self.agent.read_bytes())
+        job["StartCalendarInterval"] = {"Hour": 8, "Minute": 30}
+        self.agent.write_bytes(s.plistlib.dumps(job))
+        self.command("disable-renew")
+        self.launch.assert_called_with(["/bin/launchctl", "bootout",
+                                        f"gui/{s.os.getuid()}/{self.agent.stem}"], check=True)
+        self.launch.reset_mock()
+        self.command("disable-renew")
+        self.add("third@example.com")
+        self.add(self.second)
+        self.assertFalse(self.agent.exists())
+        self.launch.assert_not_called()
+        self.launch.side_effect = [Mock(returncode=113), Mock(returncode=0), Mock(returncode=0)]
+        self.command("enable-renew")
+        self.assertEqual(s.plistlib.loads(self.agent.read_bytes()), job)
+        with patch("builtins.print") as output:
+            self.command("status")
+        output.assert_any_call("定时续签：已开启")
+
+    def test_disabled_manual_and_before_switch_renew(self):
+        self.add(self.second)
+        self.command("disable-renew")
+        self.other.write_text(fixture(self.second, age=6*DAY))
+        self.renew()
+        self.refresh.assert_called_once_with(self.second)
+        self.refresh.reset_mock()
+        self.other.write_text(fixture(self.second, age=6*DAY))
+        self.command("2")
+        self.refresh.assert_called_once_with(self.second)
+        self.assertFalse(self.agent.exists())
+
+    def test_failed_reenable_preserves_opt_out(self):
+        self.add(self.second)
+        self.command("disable-renew")
+        self.launch.side_effect = [Mock(returncode=113), s.subprocess.CalledProcessError(5, "bootstrap")]
+        with self.assertRaises(s.subprocess.CalledProcessError):
+            self.command("enable-renew")
+        self.add("third@example.com")
+        self.assertFalse(self.agent.exists())
+        self.assertTrue((self.store / "renew-disabled" / self.agent.name).exists())
+
+    def test_failed_bootout_preserves_schedule(self):
+        self.add(self.second)
+        self.launch.side_effect = [Mock(returncode=0), s.subprocess.CalledProcessError(5, "bootout")]
+        with self.assertRaises(s.subprocess.CalledProcessError):
+            self.command("disable-renew")
+        self.assertTrue(self.agent.is_file())
+        self.assertFalse((self.store / "renew-disabled").exists())
+
+    def test_status_unloaded_agent(self):
+        self.add(self.second)
+        self.launch.return_value = Mock(returncode=113)
+        with patch("builtins.print") as output:
+            self.command("status")
+        output.assert_any_call("定时续签：未加载，请运行 chatgpt-switch enable-renew。")
 
     def test_background_handoff_from_codex(self):
         self.add(self.second)
@@ -293,6 +386,37 @@ class SwitchTest(unittest.TestCase):
         output.assert_any_call(f"账号 1  {self.first}", "（当前）")
         output.assert_any_call(f"账号 2  {self.second}", "（待授权）")
         output.assert_any_call("账号 3  third@example.com", "")
+
+    def test_fresh_switch_only_queries_cli_after_restart(self):
+        self.add(self.second)
+        with patch.object(s, "account", wraps=self.account) as read, patch.object(s, "start_app") as start:
+            self.command("status")
+            self.command("1")
+            read.assert_not_called()
+            start.side_effect = read.assert_not_called
+            self.command("2")
+            start.assert_called_once()
+            read.assert_called_once_with(self.home)
+        self.assertEqual(self.account(self.home), self.second)
+
+    def test_missing_local_email_uses_cli_before_quit(self):
+        self.add(self.second)
+        data = json.loads(self.other.read_bytes())
+        del data["tokens"]["id_token"]
+        self.other.write_text(json.dumps(data))
+        with patch.object(s, "account", return_value="wrong@example.com") as read:
+            with self.assertRaisesRegex(RuntimeError, "备用账号与目标邮箱不符"):
+                self.command("2")
+            read.assert_called_once()
+        self.stop.assert_not_called()
+
+    def test_active_changed_while_closing(self):
+        self.add(self.second)
+        self.stop.side_effect = lambda: self.active.write_text(fixture("changed@example.com"))
+        with self.assertRaisesRegex(RuntimeError, "当前账号已改变"):
+            self.command("2")
+        self.assertEqual(self.other.read_text(), fixture(self.second))
+        self.assertTrue(self.running)
 
     def test_roundtrip(self):
         self.setup_account()

@@ -66,7 +66,7 @@ def account(home, login=False, refresh=False):
                     raise RuntimeError("登录链接不是 OpenAI 官方地址，已停止。")
                 if "prompt" not in parse_qs(parts.query):
                     url = parts._replace(query=parts.query + "&prompt=select_account").geturl()
-                print("请在已打开的 Chrome「用户1」普通窗口中打开新链接，核对授权邮箱。")
+                print("请在浏览器中打开以下链接，选择并登录目标账号。")
                 print("若未列出目标邮箱，请选「使用其他账号」。无需退出当前桌面账号。")
                 print("请在官方页面完成验证。请勿分享链接。")
                 print(url, flush=True)
@@ -143,13 +143,38 @@ def check_auth(path):
         raise RuntimeError(f"凭据不是当前用户独占的普通文件，已停止。{path}")
 
 
-def auth_times(path):
+def token_payload(token):
+    _, payload, _ = token.split(".")
+    return json.loads(base64.urlsafe_b64decode(payload + "==="))
+
+
+def saved_email(path):
+    # 仅比对本机保存的邮箱。登录、续签及重启后的身份确认由官方 CLI 完成。
     check_auth(path)
-    # 只用 exp 决定何时续签，账号身份由 Codex 核对。
     try:
         data = json.loads(path.read_bytes())
-        _, payload, _ = data["tokens"]["access_token"].split(".")
-        expiry = json.loads(base64.urlsafe_b64decode(payload + "==="))["exp"]
+        if data.get("auth_mode") != "chatgpt" or data.get("OPENAI_API_KEY"):
+            return None
+        email = token_payload(data["tokens"]["id_token"])["email"]
+        return email.strip().casefold() or None
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return None
+
+
+def current_email():
+    path = HOME / "auth.json"
+    if path.exists():
+        email = saved_email(path)
+        if email:
+            return email
+    return account(HOME)
+
+
+def auth_times(path):
+    check_auth(path)
+    try:
+        data = json.loads(path.read_bytes())
+        expiry = token_payload(data["tokens"]["access_token"])["exp"]
         last = data.get("last_refresh")
         refreshed = datetime.fromisoformat(last.replace("Z", "+00:00")).timestamp() if last else 0
         return int(expiry), refreshed
@@ -165,9 +190,17 @@ def check_backup(other, target, before_switch=False):
     expiry, last = auth_times(other)
     now = time.time()
     due = expiry - now <= 48 * 3600 or now - last >= 5 * 86400
-    if not due and not before_switch:
-        print("备用凭据暂不需要续签。")
-        return
+    if not due:
+        if not before_switch:
+            print("备用凭据暂不需要续签。")
+            return
+        email = saved_email(other)
+        if email:
+            if email != target:
+                raise RuntimeError("备用账号与目标邮箱不符，请运行 chatgpt-switch setup。")
+            return
+    else:
+        print("正在通过 Codex 检查并续签备用账号…", flush=True)
 
     # 在隔离目录运行官方 CLI，正常使用中的 auth.json 不参与刷新。
     with tempfile.TemporaryDirectory(dir=other.parent) as tmp:
@@ -209,27 +242,43 @@ def exchange(a, b):
             raise OSError(ctypes.get_errno(), "系统未能交换登录凭据")
 
 
-def enable_renewal():
+def renewal_agent(directory):
+    # 沿用旧版的用户自定义标签和时间表。
+    path = next(directory.glob("*.chatgpt-switch-renew.plist"), None)
+    if path is None:
+        return None
+    job = plistlib.loads(path.read_bytes())
+    args = job.get("ProgramArguments", [])
+    if (job.get("Label") != path.stem or len(args) < 2 or args[-1] != "renew"
+            or Path(args[-2]).resolve() != Path(__file__).resolve()):
+        raise RuntimeError(f"续签任务与当前脚本不符，请核对 {path}。")
+    return path
+
+
+def renewal_loaded(path):
+    result = subprocess.run(["/bin/launchctl", "print", f"gui/{os.getuid()}/{path.stem}"],
+                            capture_output=True)
+    return result.returncode == 0
+
+
+def enable_renewal(disabled):
     agents = LIBRARY / "LaunchAgents"
     logs = LIBRARY / "Logs"
     agents.mkdir(parents=True, exist_ok=True)
     logs.mkdir(parents=True, exist_ok=True)
     domain = f"gui/{os.getuid()}"
-    script = Path(__file__).resolve()
-    label = "local.chatgpt-switch-renew"
-
-    # 沿用旧版的用户自定义标签和时间表。
-    path = next(agents.glob("*.chatgpt-switch-renew.plist"), agents / f"{label}.plist")
-    if path.exists():
-        job = plistlib.loads(path.read_bytes())
-        args = job.get("ProgramArguments", [])
-        if len(args) < 2 or args[-1] != "renew" or Path(args[-2]).resolve() != script:
-            raise RuntimeError(f"已有续签任务指向其他脚本，请核对 {path}。")
-        label = job["Label"]
-    else:
+    path = renewal_agent(agents)
+    saved = renewal_agent(disabled)
+    if path and saved:
+        raise RuntimeError("发现两份续签配置，请先核对已启用和已停用的任务。")
+    if saved:
+        path = saved.rename(agents / saved.name)
+    if not path:
+        label = "local.chatgpt-switch-renew"
+        path = agents / f"{label}.plist"
         job = {
             "Label": label,
-            "ProgramArguments": ["/usr/bin/python3", "-B", str(script), "renew"],
+            "ProgramArguments": [str(Path(__file__).resolve()), "renew"],
             "StartCalendarInterval": [{"Hour": hour, "Minute": 0} for hour in (9, 21)],
             "RunAtLoad": True,
             "StandardErrorPath": str(logs / "chatgpt-switch-renew.err"),
@@ -237,13 +286,34 @@ def enable_renewal():
         with path.open("xb") as file:
             plistlib.dump(job, file)
 
-    loaded = subprocess.run(["/bin/launchctl", "print", f"{domain}/{label}"], capture_output=True)
-    if loaded.returncode != 0:
-        subprocess.run(["/bin/launchctl", "bootstrap", domain, str(path)], check=True)
+    if not renewal_loaded(path):
+        try:
+            subprocess.run(["/bin/launchctl", "bootstrap", domain, str(path)], check=True)
+        except (OSError, subprocess.CalledProcessError):
+            if saved:
+                path.rename(saved)
+            elif disabled.exists():
+                path.unlink()
+            raise
+    if disabled.exists():
+        disabled.rmdir()
     print("已启用备用账号自动续签。")
 
 
-def setup(store, current, accounts):
+def disable_renewal(disabled):
+    path = renewal_agent(LIBRARY / "LaunchAgents")
+    if path and renewal_agent(disabled):
+        raise RuntimeError("已有停用的续签配置，未覆盖。")
+    if path and renewal_loaded(path):
+        subprocess.run(["/bin/launchctl", "bootout", f"gui/{os.getuid()}/{path.stem}"], check=True)
+    # 目录记录用户选择，移出的 plist 保留原来的定时设置。
+    disabled.mkdir(exist_ok=True)
+    if path:
+        path.rename(disabled / path.name)
+    print("已关闭定时续签。手动续签和切换前检查仍可使用。")
+
+
+def setup(store, current, accounts, skip_renew=False):
     if not current:
         raise RuntimeError("请先在 ChatGPT 桌面端登录账号 1。")
     check_auth(HOME / "auth.json")
@@ -253,7 +323,10 @@ def setup(store, current, accounts):
     print("填写新邮箱可添加账号，填写已有备用邮箱可重新授权并替换其旧凭据。")
     print("备用凭据明文保存在仅本用户可读的文件中。")
     print("请在个人电脑上使用，勿同步或分享 ~/.codex 下的凭据。")
-    print("授权成功后将启用 macOS 定时续签，已有任务会保留。")
+    if skip_renew:
+        print("本次不注册定时续签，已有任务不受影响。")
+    else:
+        print("授权成功后将启用 macOS 定时续签，已有任务会保留。")
     target = input("同意保存请填写备用账号的邮箱，直接回车取消 > ").strip().casefold()
     if not target:
         return
@@ -315,7 +388,7 @@ def switch(other, previous, current, target):
             daemon("stop")
         if running() or daemon("version") == "running":
             raise RuntimeError("ChatGPT 或后台服务仍在运行，未交换凭据。")
-        if account(HOME) != current:
+        if current_email() != current:
             raise RuntimeError("当前账号已改变，未交换凭据。")
         exchange(active, other)
         # 交换后目标文件里是刚退出的账号，先按原编号归档再启动 CLI。
@@ -325,7 +398,7 @@ def switch(other, previous, current, target):
             exchange(active, other)
             raise
         try:
-            if account(HOME) != target:
+            if current_email() != target:
                 raise RuntimeError("目标账号不符。")
         except BaseException:
             exchange(active, previous)
@@ -338,6 +411,7 @@ def switch(other, previous, current, target):
                 daemon("start")
         finally:
             start_app()
+    print("ChatGPT 已启动，正在通过 Codex 核对账号…", flush=True)
     if account(HOME) != target:
         raise RuntimeError("重启后账号与目标不符，请在桌面端核对。")
     print(f"Codex 当前邮箱为 {target}。请在 ChatGPT 头像菜单核对桌面端账号。")
@@ -370,24 +444,30 @@ def schedule_switch(store, number, delay):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", nargs="?", default="status",
-                        help="status 查看所有账号，setup 添加账号并启用自动续签，enable-renew 启用定时续签，renew 立即检查，输入编号切换")
+                        help="status 查看账号及续签状态，setup 添加账号，enable-renew 开启定时续签，"
+                             "disable-renew 关闭定时续签，renew 立即检查，输入编号切换")
+    parser.add_argument("--no-renew", action="store_true", help="setup 时不注册定时续签，已有任务不受影响")
     parser.add_argument("--background", action="store_true", help="由 macOS 独立执行编号切换，默认立即开始")
     parser.add_argument("--delay", type=int, default=0, metavar="秒", help="延迟指定秒数后在后台切换")
     args = parser.parse_args()
+    if args.no_renew and args.action != "setup":
+        parser.error("--no-renew 仅用于 setup。")
     if args.delay < 0:
         parser.error("--delay 必须是非负整数。")
     background = args.background or args.delay > 0
     action = args.action
     if background and not action.isdecimal():
         parser.error("--background 和 --delay 仅用于按编号切换。")
-    if action not in ("status", "setup", "renew", "enable-renew") and not (action.isascii() and action.isdecimal()):
-        parser.error("请输入 status、setup、renew、enable-renew 或账号编号。")
+    if action not in ("status", "setup", "renew", "enable-renew", "disable-renew") and not (
+            action.isascii() and action.isdecimal()):
+        parser.error("请输入 status、setup、renew、enable-renew、disable-renew 或账号编号。")
     os.umask(0o077)
     store = HOME / ".chatgpt-switch"
     mapping = store / "accounts.json"
     legacy = store / "other.json"
+    disabled = store / "renew-disabled"
     if action == "status":
-        current = account(HOME)
+        current = current_email()
         print("当前 Codex 账号", current or "未登录")
         accounts = json.loads(mapping.read_text()) if mapping.is_file() else []
         for idx, email in enumerate(accounts, 1):
@@ -396,15 +476,16 @@ def main():
             print(f"账号 {idx}  {email}", label)
         if not accounts:
             print("尚未设置备用账号。运行 chatgpt-switch setup 进行配置。")
+        path = renewal_agent(LIBRARY / "LaunchAgents")
+        if path:
+            print("定时续签：已开启" if renewal_loaded(path) else "定时续签：未加载，请运行 chatgpt-switch enable-renew。")
+        else:
+            print("定时续签：已关闭" if disabled.exists() else "定时续签：未配置")
         return
-    if action == "enable-renew":
-        if not mapping.is_file():
-            raise RuntimeError("请先运行 chatgpt-switch setup。")
-        return enable_renewal()
     if action == "renew" and not mapping.exists():
         print("尚未配置备用账号，跳过续签。")
         return
-    if action != "renew" and not background and (
+    if (action == "setup" or action.isdecimal()) and not background and (
             os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID")):
         if action == "setup":
             raise RuntimeError("请从独立的 macOS 终端运行 chatgpt-switch setup 完成授权。")
@@ -420,7 +501,14 @@ def main():
                 print("账号操作进行中，跳过本次检查。")
                 return
             raise RuntimeError("正在执行账号操作，请稍后再试。") from None
-        current = account(HOME)
+        if action == "disable-renew":
+            return disable_renewal(disabled)
+        if action == "enable-renew":
+            if not mapping.is_file():
+                raise RuntimeError("请先运行 chatgpt-switch setup。")
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            return enable_renewal(disabled)
+        current = current_email() if action.isdecimal() else account(HOME)
         accounts = json.loads(mapping.read_text()) if mapping.exists() else []
         if accounts and current not in accounts:
             raise RuntimeError("当前邮箱不在已配置的账号中，请先核对桌面端登录状态。")
@@ -434,12 +522,17 @@ def main():
             check_auth(legacy)
             legacy.rename(destination)
         if action == "setup":
-            if not setup(store, current, accounts):
+            skip_renew = args.no_renew or disabled.exists()
+            if not setup(store, current, accounts, skip_renew):
+                return
+            if skip_renew:
+                if args.no_renew and not renewal_agent(LIBRARY / "LaunchAgents"):
+                    disabled.mkdir(exist_ok=True)
                 return
             # RunAtLoad 会立即执行 renew，需要先释放账号操作锁。
             fcntl.flock(lock, fcntl.LOCK_UN)
             try:
-                return enable_renewal()
+                return enable_renewal(disabled)
             except (OSError, RuntimeError, subprocess.SubprocessError, plistlib.InvalidFileException) as exc:
                 raise RuntimeError(f"账号已保存，自动续签配置失败。修复后运行 chatgpt-switch enable-renew 重试。{exc}") from exc
         if not accounts:
