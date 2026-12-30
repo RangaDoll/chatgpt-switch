@@ -1,50 +1,50 @@
 # chatgpt-switch
 
-在 macOS 上按编号切换 ChatGPT（Codex）桌面账号。支持多账号、自动续签和可选的 [Agent Skill](SKILL.md)。
+Switch between ChatGPT (Codex) desktop accounts on macOS by number. Use the command line or an optional [Agent Skill](SKILL.md). The built-in Codex CLI refreshes saved credentials as needed.
 
-**切换会重启客户端和运行中的 Codex 后台服务，可能中断任务。请先保存工作。**
+**Save your work before switching.** The switch restarts ChatGPT and any running Codex background service, which can interrupt active tasks.
 
-## 在 Agent 中使用
+## Use with an agent
 
-**首次安装**，把下面这段话复制给能在 Mac 上执行命令的 Agent。
+Send this prompt to an agent that can run commands on your Mac.
 
 ```text
-请用 npm 全局安装 https://github.com/RangaDoll/chatgpt-switch
-如果你支持 Agent Skills，请按仓库里的 SKILL.md 为自己启用这个技能。
-确认命令可用后，引导我添加第二个账号。
+Install https://github.com/RangaDoll/chatgpt-switch globally with npm.
+If you support Agent Skills, follow SKILL.md in the repository to enable the skill.
+Verify that the command works, then guide me through adding a second account.
 ```
 
-首次授权需你本人在浏览器中完成。之后可以这样向 Agent 提出请求。
+Complete sign-in yourself in your browser. Here are a few requests you can try.
 
-- 查看我有哪些 ChatGPT 账号
-- 切换到账号 2
-- 30 秒后切换到账号 1
-- 帮我添加一个新账号
-- 开启自动续签
-- 关闭自动续签
+- List my ChatGPT accounts and show which one is active.
+- Switch to account 2.
+- Switch back to account 1 in 30 seconds.
+- Help me add another account.
+- Turn on automatic refresh.
+- Turn off automatic refresh.
 
-不支持 Skill 的 Agent 也可以直接运行本机命令，例如 `chatgpt-switch --background 2`。
+Agents without skill support can run `chatgpt-switch --background 2` directly.
 
-## 在终端中使用
+## Use in Terminal
 
-先在 `/Applications/ChatGPT.app` 登录账号 1，再打开独立终端。需要 Git、npm、`/usr/bin/python3` 和默认的 Codex 文件登录方式。
+Sign in to your first account in `/Applications/ChatGPT.app`, then open a separate Terminal window. You need Git, npm, `/usr/bin/python3`, and the default file-based Codex login.
 
 ```sh
 npm install -g github:RangaDoll/chatgpt-switch
 chatgpt-switch setup
 ```
 
-输入第二个邮箱，打开终端里的官方授权链接并完成登录。重复运行 `setup` 可添加更多账号。首次不想启用定时续签，可将第二行换成 `chatgpt-switch setup --no-renew`。
+Enter your second email address and open the sign-in link printed in Terminal. Run `setup` again to add more accounts or reauthorize a saved account. To skip scheduled refresh on first setup, use `chatgpt-switch setup --no-renew`.
 
-| 命令 | 用途 |
+| Command | What it does |
 | --- | --- |
-| `chatgpt-switch status` | 查看账号编号、当前账号和续签状态 |
-| `chatgpt-switch 2` | 切换到账号 2，换成 `1` 即可切回 |
-| `chatgpt-switch 2 --delay 30` | 30 秒后切换，不等待任务结束 |
-| `chatgpt-switch renew` | 立即检查备用账号，按需续签 |
-| `chatgpt-switch disable-renew` | 关闭定时续签，保留切换前检查 |
-| `chatgpt-switch enable-renew` | 恢复定时续签 |
+| `chatgpt-switch status` | List accounts and show which one is active and whether scheduled refresh is enabled |
+| `chatgpt-switch 2` | Switch to account 2. Use `1` to switch back |
+| `chatgpt-switch 2 --delay 30` | Switch after 30 seconds, even if tasks are still running |
+| `chatgpt-switch renew` | Check all inactive accounts and refresh credentials as needed |
+| `chatgpt-switch disable-renew` | Disable scheduled refresh. Checks before switching still run |
+| `chatgpt-switch enable-renew` | Enable scheduled refresh |
 
-默认在登录 Mac 时和每天 **09:00、21:00** 检查备用账号，按需调用官方 Codex CLI 续签。关闭后再添加账号仍保持关闭。`--no-renew` 不会停用已有任务。
+By default, macOS checks all inactive accounts at login and daily at **09:00 and 21:00**. Adding accounts preserves your refresh setting. `--no-renew` leaves an existing schedule in place.
 
-所有账号共享本机项目、历史、配置和插件。凭据以明文保存在 `~/.codex/auth.json` 和 `~/.codex/.chatgpt-switch/`，请勿分享或同步。
+All accounts share local projects, history, settings, and plugins. Credentials are stored in plain text in `~/.codex/auth.json` and `~/.codex/.chatgpt-switch/`. Do not share or sync these files.

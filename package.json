@@ -2,7 +2,7 @@
   "name": "chatgpt-switch",
   "version": "1.0.0",
   "private": true,
-  "description": "在 macOS 上切换 ChatGPT（Codex）客户端账号，通过官方 Codex CLI 按需续签备用账号。",
+  "description": "Switch ChatGPT desktop accounts on macOS and refresh credentials with the built-in Codex CLI.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/RangaDoll/chatgpt-switch.git"

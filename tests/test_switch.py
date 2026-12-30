@@ -1,4 +1,4 @@
-"""只用临时文件和示例邮箱，不碰真实登录和桌面进程。"""
+"""Use temporary files and example emails without touching real accounts or desktop processes."""
 import base64
 from datetime import datetime, timezone
 import importlib.machinery
@@ -129,7 +129,7 @@ class SwitchTest(unittest.TestCase):
     def test_registration_failure_can_retry_without_login(self):
         self.launch.side_effect = [Mock(returncode=113), s.subprocess.CalledProcessError(5, "bootstrap"),
                                    Mock(returncode=113), Mock(returncode=0)]
-        with self.assertRaisesRegex(RuntimeError, "账号已保存.*enable-renew"):
+        with self.assertRaisesRegex(RuntimeError, "Account saved.*enable-renew"):
             self.add(self.second)
         self.assertEqual(self.other.read_text(), fixture(self.second))
         with patch.object(s, "account", side_effect=AssertionError):
@@ -155,7 +155,7 @@ class SwitchTest(unittest.TestCase):
         self.launch.assert_not_called()
         with patch("builtins.print") as output:
             self.command("status")
-        output.assert_any_call("定时续签：已关闭")
+        output.assert_any_call("Scheduled refresh is disabled.")
         self.launch.side_effect = [Mock(returncode=113), Mock(returncode=0)]
         self.command("enable-renew")
         self.assertTrue(self.agent.is_file())
@@ -199,7 +199,7 @@ class SwitchTest(unittest.TestCase):
         self.assertEqual(s.plistlib.loads(self.agent.read_bytes()), job)
         with patch("builtins.print") as output:
             self.command("status")
-        output.assert_any_call("定时续签：已开启")
+        output.assert_any_call("Scheduled refresh is enabled.")
 
     def test_disabled_manual_and_before_switch_renew(self):
         self.add(self.second)
@@ -236,7 +236,7 @@ class SwitchTest(unittest.TestCase):
         self.launch.return_value = Mock(returncode=113)
         with patch("builtins.print") as output:
             self.command("status")
-        output.assert_any_call("定时续签：未加载，请运行 chatgpt-switch enable-renew。")
+        output.assert_any_call("Scheduled refresh is not loaded. Run chatgpt-switch enable-renew.")
 
     def test_background_handoff_from_codex(self):
         self.add(self.second)
@@ -341,7 +341,7 @@ class SwitchTest(unittest.TestCase):
 
         def fail_mapping(source, destination):
             if destination == self.mapping:
-                raise OSError("无法保存账号列表")
+                raise OSError("Could not save the account list")
             replace(source, destination)
 
         with patch.object(s.os, "replace", side_effect=fail_mapping), self.assertRaises(OSError):
@@ -366,8 +366,8 @@ class SwitchTest(unittest.TestCase):
         self.other.write_text(fixture(self.second, age=6*DAY))
         third = self.store / "account-3.json"
         third.write_text(fixture("third@example.com", age=6*DAY))
-        self.refresh.side_effect = [TimeoutError("超时"), None]
-        with self.assertRaisesRegex(RuntimeError, "账号 2：超时"):
+        self.refresh.side_effect = [TimeoutError("Timed out"), None]
+        with self.assertRaisesRegex(RuntimeError, "Account 2 - Timed out"):
             self.renew()
         self.assertEqual(third.read_text(), fixture("third@example.com"))
         self.assertEqual(self.other.read_text(), fixture(self.second, age=6*DAY))
@@ -383,9 +383,9 @@ class SwitchTest(unittest.TestCase):
         self.stop.assert_not_called()
         with patch("builtins.print") as output:
             self.command("status")
-        output.assert_any_call(f"账号 1  {self.first}", "（当前）")
-        output.assert_any_call(f"账号 2  {self.second}", "（待授权）")
-        output.assert_any_call("账号 3  third@example.com", "")
+        output.assert_any_call(f"Account 1  {self.first}", "(active)")
+        output.assert_any_call(f"Account 2  {self.second}", "(authorization required)")
+        output.assert_any_call("Account 3  third@example.com", "")
 
     def test_fresh_switch_only_queries_cli_after_restart(self):
         self.add(self.second)
@@ -405,7 +405,7 @@ class SwitchTest(unittest.TestCase):
         del data["tokens"]["id_token"]
         self.other.write_text(json.dumps(data))
         with patch.object(s, "account", return_value="wrong@example.com") as read:
-            with self.assertRaisesRegex(RuntimeError, "备用账号与目标邮箱不符"):
+            with self.assertRaisesRegex(RuntimeError, "Saved account does not match the target email"):
                 self.command("2")
             read.assert_called_once()
         self.stop.assert_not_called()
@@ -413,7 +413,7 @@ class SwitchTest(unittest.TestCase):
     def test_active_changed_while_closing(self):
         self.add(self.second)
         self.stop.side_effect = lambda: self.active.write_text(fixture("changed@example.com"))
-        with self.assertRaisesRegex(RuntimeError, "当前账号已改变"):
+        with self.assertRaisesRegex(RuntimeError, "The active account changed"):
             self.command("2")
         self.assertEqual(self.other.read_text(), fixture(self.second))
         self.assertTrue(self.running)
@@ -430,7 +430,7 @@ class SwitchTest(unittest.TestCase):
         self.refresh.assert_not_called()
 
     def test_wrong_login(self):
-        with self.assertRaisesRegex(RuntimeError, "实际授权邮箱为 second@example.com，目标为 wrong@example.com"):
+        with self.assertRaisesRegex(RuntimeError, "Authorized email second@example.com does not match wrong@example.com"):
             self.setup_account("wrong@example.com")
         self.assertEqual(self.account(self.home), self.first)
         self.assertEqual(list(self.store.iterdir()), [])
@@ -444,7 +444,7 @@ class SwitchTest(unittest.TestCase):
         self.assertEqual(self.active.read_text(), fixture(self.first))
 
     def test_no_file_after_callback(self):
-        with patch.object(s, "account", return_value=None), self.assertRaisesRegex(RuntimeError, "未写入"):
+        with patch.object(s, "account", return_value=None), self.assertRaisesRegex(RuntimeError, "did not write credentials"):
             self.setup_account()
         self.assertFalse(self.other.exists())
 
@@ -452,7 +452,7 @@ class SwitchTest(unittest.TestCase):
         def login_only(home, login=False):
             if login:
                 self.account(home, login=True)
-        with patch.object(s, "account", side_effect=login_only), self.assertRaisesRegex(RuntimeError, "未读到"):
+        with patch.object(s, "account", side_effect=login_only), self.assertRaisesRegex(RuntimeError, "could not read the account"):
             self.setup_account()
         self.assertFalse(self.other.exists())
 
@@ -460,7 +460,7 @@ class SwitchTest(unittest.TestCase):
         self.setup_account()
         old = self.other.read_bytes()
         self.login_email = self.first
-        with self.assertRaisesRegex(RuntimeError, "实际授权邮箱"):
+        with self.assertRaisesRegex(RuntimeError, "Authorized email"):
             self.setup_account()
         self.assertEqual(self.other.read_bytes(), old)
 
@@ -546,7 +546,7 @@ class SwitchTest(unittest.TestCase):
         original = fixture(self.second, age=6*DAY)
         self.other.write_text(original)
         with patch.object(s, "account", return_value=self.second):
-            with self.assertRaisesRegex(RuntimeError, "未确认"):
+            with self.assertRaisesRegex(RuntimeError, "Could not confirm the refresh"):
                 s.check_backup(self.other, self.second)
         self.assertEqual(self.other.read_text(), original)
 
