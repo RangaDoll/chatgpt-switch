@@ -5,23 +5,16 @@ description: 在 macOS 上查看、添加或切换 ChatGPT（Codex）桌面客�
 
 # ChatGPT 客户端账号切换
 
-使用本文件所在目录下的 `scripts/chatgpt-switch`。命令中的相对路径从该目录解析。脚本使用默认的 `~/.codex` 文件登录，所有账号共享本机项目、配置和历史。
+在运行 ChatGPT 的 Mac 上执行命令。下文的相对路径以本文件所在目录为准。脚本使用默认的 `~/.codex` 文件登录，所有账号共享本机项目、配置和历史。
 
 ## 首次安装
 
-用户要求通过 npm 安装并配置 Skill 时，在 Mac 上执行以下命令。已有同名 Skill 时先核对路径，保留现有配置。
+用户要求通过 npm 安装时，运行 `npm install -g github:RangaDoll/chatgpt-switch`，再用 `chatgpt-switch --help` 验证命令。
 
-```sh
-npm install -g github:RangaDoll/chatgpt-switch
-skill="$HOME/.codex/skills/chatgpt-switch"
-mkdir -p "$HOME/.codex/skills"
-if [ ! -e "$skill" ] && [ ! -L "$skill" ]; then
-  ln -s "$(npm root -g)/chatgpt-switch" "$skill"
-fi
-test -f "$skill/SKILL.md" && "$skill/scripts/chatgpt-switch" --help
-```
+- 如果当前 Agent 支持 Agent Skills，按它的安装规则，将 `$(npm root -g)/chatgpt-switch` 注册到它的用户技能目录。支持目录软链接时可直接链接整个包，保留已有同名配置。确认技能目录中的 `SKILL.md` 和 `scripts/chatgpt-switch` 均可用。
+- 如果当前 Agent 只能运行本机命令，直接用全局命令 `chatgpt-switch` 代替下文的 `./scripts/chatgpt-switch`，无需安装 Skill。
 
-确认命令可用后，按下方「添加与重新授权」引导用户完成首次授权。
+按下方「添加与重新授权」引导用户完成首次授权。
 
 ## 查看与切换
 
@@ -32,7 +25,7 @@ test -f "$skill/SKILL.md" && "$skill/scripts/chatgpt-switch" --help
 
 ## 添加与重新授权
 
-请用户在独立的 macOS 终端中运行本技能目录下的 `scripts/chatgpt-switch setup`，提供可复制的绝对路径命令。新邮箱追加编号，已有备用邮箱保留编号。由用户在官方页面完成验证。不要在会话中收集授权链接、验证码、令牌或凭据文件。默认启用定时续签。用户希望添加账号时跳过注册，则使用 `setup --no-renew`。已开启的任务仍会检查全部备用账号，包括新账号。用 `status` 核对账号，添加账号不会自动切换。
+请用户在独立的 macOS 终端中运行 `chatgpt-switch setup`。如果未安装全局命令，提供本技能目录下 `scripts/chatgpt-switch` 的绝对路径并加上 `setup`。新邮箱追加编号，已有备用邮箱保留编号。由用户在官方页面完成验证。不要在会话中收集授权链接、验证码、令牌或凭据文件。默认启用定时续签。用户希望添加账号时跳过注册，则使用 `setup --no-renew`。已开启的任务仍会检查全部备用账号，包括新账号。用 `status` 核对账号，添加账号不会自动切换。
 
 ## 续签
 

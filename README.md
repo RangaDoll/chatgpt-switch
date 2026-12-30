@@ -1,6 +1,6 @@
 # chatgpt-switch
 
-在 macOS 上按编号切换 ChatGPT（Codex）桌面账号。支持多账号、自动续签和可选的 [Codex Skill](SKILL.md)。
+在 macOS 上按编号切换 ChatGPT（Codex）桌面账号。支持多账号、自动续签和可选的 [Agent Skill](SKILL.md)。
 
 **切换会重启客户端和运行中的 Codex 后台服务，可能中断任务。请先保存工作。**
 
@@ -10,10 +10,11 @@
 
 ```text
 请用 npm 全局安装 https://github.com/RangaDoll/chatgpt-switch
-按仓库里的 SKILL.md 配置 Codex Skill，确认安装成功后，引导我添加第二个账号。
+如果你支持 Agent Skills，请按仓库里的 SKILL.md 为自己启用这个技能。
+确认命令可用后，引导我添加第二个账号。
 ```
 
-首次登录授权需要你本人在浏览器中完成。之后就可以在 Codex 中直接对话。
+首次授权需你本人在浏览器中完成。之后可以这样向 Agent 提出请求。
 
 - 查看我有哪些 ChatGPT 账号
 - 切换到账号 2
@@ -21,6 +22,8 @@
 - 帮我添加一个新账号
 - 开启自动续签
 - 关闭自动续签
+
+不支持 Skill 的 Agent 也可以直接运行本机命令，例如 `chatgpt-switch --background 2`。
 
 ## 在终端中使用
 
