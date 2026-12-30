@@ -7,6 +7,7 @@ from datetime import datetime
 import fcntl
 import json
 import os
+import plistlib
 from pathlib import Path
 import shutil
 import subprocess
@@ -66,7 +67,7 @@ def account(home, login=False, refresh=False):
                     url = parts._replace(query=parts.query + "&prompt=select_account").geturl()
                 print("请在已打开的 Chrome「用户1」普通窗口中打开新链接，核对授权邮箱。")
                 print("若未列出目标邮箱，请选「使用其他账号」。无需退出当前桌面账号。")
-                print("如需验证码，请在官方页面用 Gmail 和手机 2FAS 完成验证。请勿分享链接。")
+                print("请在官方页面完成验证。请勿分享链接。")
                 print(url, flush=True)
                 signal.alarm(300)
                 for line in proc.stdout:
@@ -155,8 +156,11 @@ def auth_times(path):
         raise RuntimeError("无法读取备用账号的有效期，请检查登录状态。") from None
 
 
-def check_backup(store, target, before_switch=False):
-    other = store / "other.json"
+def backup(store, number):
+    return store / f"account-{number}.json"
+
+
+def check_backup(other, target, before_switch=False):
     expiry, last = auth_times(other)
     now = time.time()
     due = expiry - now <= 48 * 3600 or now - last >= 5 * 86400
@@ -165,7 +169,7 @@ def check_backup(store, target, before_switch=False):
         return
 
     # 在隔离目录运行官方 CLI，正常使用中的 auth.json 不参与刷新。
-    with tempfile.TemporaryDirectory(dir=store) as tmp:
+    with tempfile.TemporaryDirectory(dir=other.parent) as tmp:
         stage = Path(tmp)
         (stage / "config.toml").write_text('cli_auth_credentials_store = "file"\n')
         auth = stage / "auth.json"
@@ -204,31 +208,24 @@ def exchange(a, b):
             raise OSError(ctypes.get_errno(), "系统未能交换登录凭据")
 
 
-def setup(store, current):
+def setup(store, current, accounts):
     if not current:
         raise RuntimeError("请先在 ChatGPT 桌面端登录账号 1。")
     check_auth(HOME / "auth.json")
-    mapping = store / "accounts.json"
-    accounts = json.loads(mapping.read_text()) if mapping.exists() else None
-    if accounts is not None:
-        if current not in accounts:
-            raise RuntimeError("当前邮箱不在已配置的两个账号中。")
-        expected = accounts[1 - accounts.index(current)]
-        print(f"当前账号 {accounts.index(current)+1} 为 {current}。待授权账号 {accounts.index(expected)+1} 为 {expected}。")
-        if (store / "other.json").exists():
-            print("重新授权将替换备用账号的旧凭据。日常切换请用 1 或 2。")
-    else:
-        print(f"当前账号 1 为 {current}。本地切换是非官方方案。")
-    print("启用后将保留两份登录凭据，备用凭据明文保存在仅本用户可读的文件中。")
+    if not accounts:
+        accounts = [current]
+    print(f"当前账号 {accounts.index(current)+1} 为 {current}。本地切换是非官方方案。")
+    print("填写新邮箱可添加账号，填写已有备用邮箱可重新授权并替换其旧凭据。")
+    print("备用凭据明文保存在仅本用户可读的文件中。")
     print("请在个人电脑上使用，勿同步或分享 ~/.codex 下的凭据。")
     target = input("同意保存请填写备用账号的邮箱，直接回车取消 > ").strip().casefold()
     if not target:
         return
-    if accounts is not None and target != expected:
-        raise RuntimeError(f"当前账号为 {current}，请填写待授权邮箱 {expected}。")
     if target == current or "@" not in target:
         raise RuntimeError("需填写另一个账号的邮箱。")
-    print(f"本次只保存 {target} 的授权。")
+    new = target not in accounts
+    number = len(accounts) + 1 if new else accounts.index(target) + 1
+    print(f"本次只保存账号 {number}（{target}）的授权。")
     # 临时目录仅用于登录回调，防止选错账号覆盖现有会话。
     with tempfile.TemporaryDirectory(dir=store) as tmp:
         stage = Path(tmp)
@@ -246,18 +243,30 @@ def setup(store, current):
                                "请重新运行 chatgpt-switch setup，在新授权页选择目标邮箱。")
         if account(HOME) != current:
             raise RuntimeError("登录期间当前账号发生变化，请重新确认。")
-        if accounts is None:
-            accounts = [current, target]
-            mapping.write_text(json.dumps(accounts))
-        os.replace(stage / "auth.json", store / "other.json")
-    print(f"已就绪。运行 chatgpt-switch {accounts.index(target) + 1} 切换到 {target}。")
+        destination = backup(store, number)
+        if new:
+            if destination.exists():
+                raise RuntimeError("新编号已有凭据，已停止以免覆盖。")
+            mapping = stage / "accounts.json"
+            mapping.write_text(json.dumps(accounts + [target]))
+            os.replace(stage / "auth.json", destination)
+            try:
+                os.replace(mapping, store / "accounts.json")
+            except OSError:
+                destination.unlink()
+                raise
+        else:
+            os.replace(stage / "auth.json", destination)
+    print(f"已就绪。运行 chatgpt-switch {number} 切换到 {target}。")
 
 
-def switch(store, current, target):
-    active, other = HOME / "auth.json", store / "other.json"
+def switch(other, previous, current, target):
+    active = HOME / "auth.json"
     check_auth(active)
+    if previous.exists():
+        raise RuntimeError("当前账号已有备用凭据，请先核对登录状态，避免覆盖。")
     try:
-        check_backup(store, target, before_switch=True)
+        check_backup(other, target, before_switch=True)
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
         notify_failure()
         raise
@@ -272,11 +281,18 @@ def switch(store, current, target):
         if account(HOME) != current:
             raise RuntimeError("当前账号已改变，未交换凭据。")
         exchange(active, other)
+        # 交换后目标文件里是刚退出的账号，先按原编号归档再启动 CLI。
+        try:
+            other.rename(previous)
+        except OSError:
+            exchange(active, other)
+            raise
         try:
             if account(HOME) != target:
                 raise RuntimeError("目标账号不符。")
         except BaseException:
-            exchange(active, other)
+            exchange(active, previous)
+            previous.rename(other)
             print("未通过账号检查，已换回原凭据。", file=sys.stderr)
             raise
     finally:
@@ -290,28 +306,68 @@ def switch(store, current, target):
     print(f"Codex 当前邮箱为 {target}。请在 ChatGPT 头像菜单核对桌面端账号。")
 
 
+def schedule_switch(store, number, delay):
+    # 客户端和 Codex 后台都会退出，由用户的 launchd 独立执行一次。
+    label = "local.chatgpt-switch.once"
+    wait = f"sleep {delay}\n" if delay else ""
+    job = {
+        "Label": label,
+        "RunAtLoad": True,
+        "StandardErrorPath": str(store / "switch.err"),
+        "ProgramArguments": [
+            "/bin/sh", "-c",
+            wait + """\
+"$@" || /usr/bin/osascript -e 'display notification "请检查账号状态和 switch.err" with title "ChatGPT 切换失败"'
+/bin/launchctl remove "$0" """,
+            label, "/usr/bin/python3", "-B", str(Path(__file__).resolve()), str(number),
+        ],
+    }
+    with tempfile.TemporaryDirectory(dir=store) as tmp:
+        path = Path(tmp) / f"{label}.plist"
+        path.write_bytes(plistlib.dumps(job))
+        subprocess.run(["/bin/launchctl", "bootstrap", f"gui/{os.getuid()}", str(path)], check=True)
+    when = f"{delay} 秒后" if delay else "立即"
+    print(f"已安排{when}开始切换到账号 {number}。客户端将重启，正在执行的任务可能中断。")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", nargs="?", default="status", choices=["status", "setup", "renew", "1", "2"],
-                        help="status 查看账号，setup 配置，renew 按需续签备用账号，1 或 2 切换账号")
-    action = parser.parse_args().action
+    parser.add_argument("action", nargs="?", default="status",
+                        help="status 查看所有账号，setup 添加或重新授权，renew 续签备用账号，输入编号切换")
+    parser.add_argument("--background", action="store_true", help="由 macOS 独立执行编号切换，默认立即开始")
+    parser.add_argument("--delay", type=int, default=0, metavar="秒", help="延迟指定秒数后在后台切换")
+    args = parser.parse_args()
+    if args.delay < 0:
+        parser.error("--delay 必须是非负整数。")
+    background = args.background or args.delay > 0
+    action = args.action
+    if background and not action.isdecimal():
+        parser.error("--background 和 --delay 仅用于按编号切换。")
+    if action not in ("status", "setup", "renew") and not (action.isascii() and action.isdecimal()):
+        parser.error("请输入 status、setup、renew 或账号编号。")
     os.umask(0o077)
     store = HOME / ".chatgpt-switch"
+    mapping = store / "accounts.json"
+    legacy = store / "other.json"
     if action == "status":
         current = account(HOME)
         print("当前 Codex 账号", current or "未登录")
-        if (store / "accounts.json").is_file():
-            for idx, email in enumerate(json.loads((store / "accounts.json").read_text()), 1):
-                label = "（当前）" if current == email else ("（待授权）" if not (store / "other.json").is_file() else "")
-                print(f"账号 {idx}  {email}", label)
-        if not (store / "other.json").is_file():
+        accounts = json.loads(mapping.read_text()) if mapping.is_file() else []
+        for idx, email in enumerate(accounts, 1):
+            ready = backup(store, idx).is_file() or (len(accounts) == 2 and legacy.is_file())
+            label = "（当前）" if current == email else ("" if ready else "（待授权）")
+            print(f"账号 {idx}  {email}", label)
+        if not accounts:
             print("尚未设置备用账号。运行 chatgpt-switch setup 进行配置。")
         return
-    if action == "renew" and not (store / "other.json").exists():
+    if action == "renew" and not mapping.exists():
         print("尚未配置备用账号，跳过续签。")
         return
-    if action != "renew" and (os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID")):
-        raise RuntimeError("请从独立的 macOS 终端运行，以免中断当前 Codex 任务。")
+    if action != "renew" and not background and (
+            os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID")):
+        if action == "setup":
+            raise RuntimeError("请从独立的 macOS 终端运行 chatgpt-switch setup 完成授权。")
+        raise RuntimeError("请使用 chatgpt-switch --background 编号，以免客户端退出时终止切换脚本。")
     store.mkdir(mode=0o700, exist_ok=True)
     if store.is_symlink() or store.stat().st_uid != os.getuid() or store.stat().st_mode & 0o077:
         raise RuntimeError("备用凭据目录权限异常，已停止。")
@@ -324,21 +380,53 @@ def main():
                 return
             raise RuntimeError("正在执行账号操作，请稍后再试。") from None
         current = account(HOME)
+        accounts = json.loads(mapping.read_text()) if mapping.exists() else []
+        if accounts and current not in accounts:
+            raise RuntimeError("当前邮箱不在已配置的账号中，请先核对桌面端登录状态。")
+        if legacy.exists():
+            # 旧版仅有一个备用文件，编号由当前登录账号确定。
+            if len(accounts) != 2:
+                raise RuntimeError("无法确定旧版备用账号编号，已停止。")
+            destination = backup(store, 2 - accounts.index(current))
+            if destination.exists():
+                raise RuntimeError("旧版和新版备用凭据同时存在，已停止。")
+            check_auth(legacy)
+            legacy.rename(destination)
         if action == "setup":
-            return setup(store, current)
-        if not (store / "other.json").is_file():
+            return setup(store, current, accounts)
+        if not accounts:
             raise RuntimeError("请先运行 chatgpt-switch setup。")
-        accounts = json.loads((store / "accounts.json").read_text())
-        if current not in accounts:
-            raise RuntimeError("当前邮箱不在已配置的两个账号中，请先核对桌面端登录状态。")
         if action == "renew":
-            return check_backup(store, accounts[1 - accounts.index(current)])
-        target = accounts[int(action) - 1]
+            failures = []
+            for idx, email in enumerate(accounts, 1):
+                if email == current:
+                    continue
+                try:
+                    print(f"检查账号 {idx}。")
+                    other = backup(store, idx)
+                    if not other.is_file():
+                        raise RuntimeError("待授权，请运行 chatgpt-switch setup。")
+                    check_backup(other, email)
+                except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
+                    failures.append(f"账号 {idx}：{exc}")
+            if failures:
+                raise RuntimeError("；".join(failures))
+            return
+        number = int(action)
+        if not 1 <= number <= len(accounts):
+            raise RuntimeError(f"请输入 1 到 {len(accounts)} 之间的账号编号，或运行 chatgpt-switch setup 添加账号。")
+        target = accounts[number - 1]
         if current == target:
-            print(f"已是账号 {action}，无需切换。")
-            start_app()
-        else:
-            switch(store, current, target)
+            print(f"已是账号 {number}，无需切换。")
+            return
+        other = backup(store, number)
+        if not other.is_file():
+            raise RuntimeError(f"账号 {number} 待授权，请运行 chatgpt-switch setup。")
+        if not background:
+            return switch(other, backup(store, accounts.index(current) + 1), current, target)
+
+    # 先释放操作锁，后台进程才能立即接手。
+    schedule_switch(store, number, args.delay)
 
 
 def timeout_handler(*_):
